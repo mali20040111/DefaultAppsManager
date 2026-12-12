@@ -72,7 +72,7 @@ macOS has no central "Default Apps" dashboard like Windows 11 Settings. Changing
 ### Download from GitHub Releases (Recommended)
 
 1. Open the [**Releases**](https://github.com/mali20040111/DefaultAppsManager/releases) page.
-2. Download `DefaultAppsManager-2.1.1-macOS-arm64.dmg` (or `.zip`).
+2. Download `DefaultAppsManager-2.1.2-macOS-arm64.dmg` (or `.zip`).
 3. Open the `.dmg` and drag **DefaultAppsManager.app** into **Applications**.
 
 > **Note on unsigned / ad-hoc builds:** Since this open-source build is ad-hoc signed rather than Apple-notarized, macOS Gatekeeper may show a warning on first launch. You can allow it in **System Settings → Privacy & Security → Open Anyway**, or run:

@@ -72,7 +72,7 @@ macOS 缺少类似 Windows 11「设置 → 默认应用」的集中管理界面�
 ### 从 GitHub Releases 下载（推荐）
 
 1. 前往 [**Releases**](https://github.com/mali20040111/DefaultAppsManager/releases) 页面。
-2. 下载 `DefaultAppsManager-2.1.1-macOS-arm64.dmg`（或 `.zip` 压缩包）。
+2. 下载 `DefaultAppsManager-2.1.2-macOS-arm64.dmg`（或 `.zip` 压缩包）。
 3. 打开 `.dmg`，将 **DefaultAppsManager.app** 拖入 **Applications（应用程序）** 文件夹即可。
 
 > **关于未公证签名提示：** 本项目为开源自签名版本，首次打开如遇 macOS Gatekeeper 拦截，可在「系统设置 → 隐私与安全性」点击 **仍要打开**，或在终端执行：

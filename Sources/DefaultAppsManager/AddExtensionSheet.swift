@@ -14,10 +14,7 @@ struct AddExtensionSheet: View {
     private let quickSuggestions = ["heif", "dmg", "eml", "org", "torrent", "db", "har", "excalidraw"]
 
     private var cleanedExt: String {
-        inputExt
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased()
-            .trimmingCharacters(in: CharacterSet(charactersIn: "."))
+        AssociationKey.fileExtension(inputExt) ?? ""
     }
 
     private var previewUTType: UTType? {
@@ -135,11 +132,7 @@ struct AddURLSchemeSheet: View {
     private let suggestions = ["vscode", "cursor", "obsidian", "slack", "tg", "notion"]
 
     private var cleanedScheme: String {
-        inputScheme
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased()
-            .replacingOccurrences(of: "://", with: "")
-            .replacingOccurrences(of: ":", with: "")
+        AssociationKey.scheme(inputScheme) ?? ""
     }
 
     private var previewApp: AppInfo? {
@@ -387,6 +380,7 @@ struct BatchImpactSheet: View {
                     }
                     .buttonStyle(.borderless)
                     .font(.caption)
+                    .disabled(isExecuting)
 
                     Button("全选可变更项") {
                         for i in plan.groups.indices where plan.groups[i].isActionable {
@@ -395,6 +389,7 @@ struct BatchImpactSheet: View {
                     }
                     .buttonStyle(.borderless)
                     .font(.caption)
+                    .disabled(isExecuting)
                 }
 
                 Spacer()
@@ -425,12 +420,13 @@ struct BatchImpactSheet: View {
                     }
                     .keyboardShortcut(.defaultAction)
                     .buttonStyle(.borderedProminent)
-                    .disabled(plan.selectedUTIGroupCount == 0 || isExecuting)
+                    .disabled(plan.selectedUTIGroupCount == 0 || isExecuting || store.isMutating)
                 }
             }
             .padding(16)
         }
         .frame(width: 640, height: 480)
+        .interactiveDismissDisabled(isExecuting)
     }
 
     private func pill(_ text: String, color: Color) -> some View {
@@ -463,11 +459,15 @@ struct ImportBackupSheet: View {
     @State private var report: BackupApplyReport? = nil
 
     private var visibleItemIndices: [Int] {
-        plan.items.indices.filter { idx in
-            if report != nil { return true }
-            if !showOnlyActionable { return true }
-            let st = plan.items[idx].status
-            return st == .willChange || st == .sharedUTIConflict
+        var seen = Set<String>()
+        return plan.items.indices.filter { idx in
+            guard report == nil else { return true }
+            let item = plan.items[idx]
+            if item.status == .willChange, let uti = item.utiIdentifier {
+                return seen.insert(uti).inserted
+            }
+            // Conflicts have their own group picker until the per-item report is available.
+            return item.status != .sharedUTIConflict && (!showOnlyActionable || item.status == .willChange)
         }
     }
 
@@ -494,7 +494,7 @@ struct ImportBackupSheet: View {
             // Summary Pills or Post-Apply Banner
             if let report {
                 HStack(spacing: 10) {
-                    Image(systemName: report.unsuccessfulOperations == 0 ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                    Image(systemName: report.toastStyle == .success || report.toastStyle == .info ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
                         .foregroundStyle(reportColor(report.toastStyle))
                     Text(report.summaryText)
                         .font(.callout.weight(.medium))
@@ -505,23 +505,31 @@ struct ImportBackupSheet: View {
                 .background(Color(nsColor: .windowBackgroundColor))
             } else {
                 HStack(spacing: 8) {
-                    if plan.actionableCount > 0 {
-                        summaryPill("待变更 \(plan.actionableCount)", color: .blue)
-                    }
-                    if !plan.conflictGroups.isEmpty {
-                        summaryPill("共享 UTI 冲突 \(plan.conflictGroups.count) 组", color: .red)
-                    }
-                    if plan.matchedCount > 0 {
-                        summaryPill("已一致 \(plan.matchedCount)", color: .green)
-                    }
-                    if plan.appNotInstalledCount > 0 {
-                        summaryPill("目标未安装 \(plan.appNotInstalledCount)", color: .orange)
-                    }
-                    if plan.unregisteredTypeCount > 0 {
-                        summaryPill("类型不可用 \(plan.unregisteredTypeCount)", color: .secondary)
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            if plan.actionableCount > 0 {
+                                summaryPill("待变更 \(plan.actionableCount) 项", color: .blue)
+                            }
+                            if !plan.conflictGroups.isEmpty {
+                                summaryPill("共享 UTI 冲突 \(plan.conflictGroups.count) 组", color: .red)
+                            }
+                            if plan.matchedCount > 0 {
+                                summaryPill("已一致 \(plan.matchedCount)", color: .green)
+                            }
+                            if plan.appNotInstalledCount > 0 {
+                                summaryPill("目标未安装 \(plan.appNotInstalledCount)", color: .orange)
+                            }
+                            if plan.unregisteredTypeCount > 0 {
+                                summaryPill("类型不可用 \(plan.unregisteredTypeCount)", color: .secondary)
+                            }
+                            if plan.invalidEntryCount > 0 {
+                                summaryPill("无效条目 \(plan.invalidEntryCount)", color: .red)
+                            }
+                        }
                     }
                     Spacer()
                     Toggle("仅看变更/冲突", isOn: $showOnlyActionable)
+                        .disabled(isApplying)
                         .toggleStyle(.checkbox)
                         .font(.caption)
                 }
@@ -533,7 +541,10 @@ struct ImportBackupSheet: View {
             Divider()
 
             // Body
-            if report == nil && plan.isCompletelyMatched {
+            if plan.items.isEmpty {
+                ContentUnavailableView("备份中没有可用条目", systemImage: "doc.badge.questionmark")
+                    .frame(maxHeight: .infinity)
+            } else if report == nil && plan.isCompletelyMatched {
                 ContentUnavailableView(
                     "完全一致",
                     systemImage: "checkmark.seal.fill",
@@ -545,7 +556,7 @@ struct ImportBackupSheet: View {
                     HStack(spacing: 8) {
                         Image(systemName: "exclamationmark.triangle.fill")
                             .foregroundStyle(.orange)
-                        Text("备份中的所有条目在当前系统均不可用（目标应用未安装或类型未注册），未执行任何更改。")
+                        Text("备份中的所有条目在当前系统均不可用（目标应用未安装、类型未注册或备份条目无效），未执行任何更改。")
                             .font(.callout)
                     }
                     .padding(.horizontal, 18)
@@ -557,8 +568,8 @@ struct ImportBackupSheet: View {
                     // Shared UTI Conflict Resolution Section (before applying)
                     if report == nil && !plan.conflictGroups.isEmpty {
                         Section {
-                            ForEach(plan.conflictGroups.indices, id: \.self) { gIdx in
-                                conflictGroupRow(index: gIdx)
+                            ForEach($plan.conflictGroups) { group in
+                                conflictGroupRow(group)
                             }
                         } header: {
                             Label("共享 UTI 冲突（请先选择目标应用或跳过，未解决的冲突组不会执行）", systemImage: "exclamationmark.triangle.fill")
@@ -567,13 +578,16 @@ struct ImportBackupSheet: View {
                         }
                     }
 
-                    Section {
-                        ForEach(visibleItemIndices, id: \.self) { idx in
-                            backupItemRow(index: idx)
+                    let indices = visibleItemIndices
+                    if !indices.isEmpty {
+                        Section {
+                            ForEach(indices, id: \.self) { idx in
+                                backupItemRow(index: idx)
+                            }
+                        } header: {
+                            Text(report == nil ? "选择恢复范围（共享同一 UTI 的后缀将一起更改）" : "逐项核对结果（\(plan.items.count) 项）")
+                                .font(.caption.weight(.semibold))
                         }
-                    } header: {
-                        Text(report == nil ? "备份条目明细（\(visibleItemIndices.count) 项）" : "逐项核对结果（\(plan.items.count) 项）")
-                            .font(.caption.weight(.semibold))
                     }
                 }
                 .listStyle(.inset)
@@ -591,16 +605,14 @@ struct ImportBackupSheet: View {
                     }
                     .buttonStyle(.borderless)
                     .font(.caption)
-                    .disabled(plan.actionableCount == 0)
+                    .disabled(plan.actionableCount == 0 || isApplying)
 
                     Button("取消全选") {
-                        for i in plan.items.indices {
-                            plan.items[i].isSelected = false
-                        }
+                        plan.deselectAll()
                     }
                     .buttonStyle(.borderless)
                     .font(.caption)
-                    .disabled(plan.selectedActionableCount == 0)
+                    .disabled(isApplying || (plan.selectedActionableCount == 0 && plan.conflictGroups.isEmpty))
                 }
 
                 Spacer()
@@ -627,17 +639,18 @@ struct ImportBackupSheet: View {
                         if isApplying {
                             ProgressView().controlSize(.small)
                         } else {
-                            Text("恢复所选 \(plan.selectedActionableCount) 项")
+                            Text("恢复所选 \(plan.selectedActionableCount) 组")
                         }
                     }
                     .keyboardShortcut(.defaultAction)
                     .buttonStyle(.borderedProminent)
-                    .disabled(plan.selectedActionableCount == 0 || isApplying)
+                    .disabled(plan.selectedActionableCount == 0 || isApplying || store.isLoading || store.isMutating)
                 }
             }
             .padding(16)
         }
         .frame(width: 680, height: 520)
+        .interactiveDismissDisabled(isApplying)
     }
 
     private var itemsListView: some View {
@@ -650,11 +663,11 @@ struct ImportBackupSheet: View {
     }
 
     @ViewBuilder
-    private func conflictGroupRow(index gIdx: Int) -> some View {
-        let group = plan.conflictGroups[gIdx]
+    private func conflictGroupRow(_ binding: Binding<BackupUTIConflictGroup>) -> some View {
+        let group = binding.wrappedValue
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text(group.allExtensions.map { ".\($0)" }.joined(separator: " / "))
+                Text((plan.affectedExtensionsByUTI[group.utiIdentifier] ?? group.allExtensions).map { ".\($0)" }.joined(separator: " / "))
                     .font(.callout.monospaced().weight(.semibold))
                 Text("(\(group.utiIdentifier))")
                     .font(.caption.monospaced())
@@ -668,7 +681,7 @@ struct ImportBackupSheet: View {
             }
 
             HStack(spacing: 8) {
-                Picker("目标处理方式", selection: $plan.conflictGroups[gIdx].resolution) {
+                Picker("目标处理方式", selection: binding.resolution) {
                     Text("请选择…").tag(BackupConflictResolution.unresolved)
                     ForEach(group.options) { opt in
                         let extsText = opt.extensions.map { ".\($0)" }.joined(separator: "、")
@@ -678,12 +691,14 @@ struct ImportBackupSheet: View {
                         } else {
                             Text("\(opt.bundleID)（未安装 · 来自 \(extsText)）")
                                 .tag(BackupConflictResolution.chooseBundleID(opt.bundleID))
+                                .disabled(true)
                         }
                     }
                     Text("跳过此组").tag(BackupConflictResolution.skip)
                 }
                 .labelsHidden()
                 .pickerStyle(.menu)
+                .disabled(isApplying)
             }
         }
         .padding(.vertical, 4)
@@ -694,14 +709,25 @@ struct ImportBackupSheet: View {
         let item = plan.items[idx]
         HStack(spacing: 10) {
             if report == nil {
-                Toggle("", isOn: $plan.items[idx].isSelected)
+                Toggle("", isOn: Binding(
+                    get: { plan.items[idx].isSelected },
+                    set: { plan.selectItem(at: idx, selected: $0) }
+                ))
                     .labelsHidden()
                     .disabled(item.status != .willChange || isApplying)
             }
 
-            Text(item.displayKey)
-                .font(.system(.callout, design: .monospaced).weight(.semibold))
-                .frame(minWidth: 84, alignment: .leading)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(item.displayKey)
+                    .font(.system(.callout, design: .monospaced).weight(.semibold))
+                if let uti = item.utiIdentifier, let affected = plan.affectedExtensionsByUTI[uti],
+                   affected.count > 1, item.status == .willChange || item.status == .sharedUTIConflict {
+                    Text("联动 " + affected.filter { $0 != item.key }.map { ".\($0)" }.joined(separator: "、"))
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                }
+            }
+            .frame(minWidth: 84, alignment: .leading)
 
             if report != nil {
                 Text(item.outcome.label)
@@ -734,6 +760,10 @@ struct ImportBackupSheet: View {
                         .foregroundStyle(.green)
                 case .appNotInstalled:
                     Label("目标应用未安装 (\(item.targetBundleID))", systemImage: "exclamationmark.triangle.fill")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                case .invalidEntry:
+                    Label(item.outcome.label, systemImage: "exclamationmark.triangle.fill")
                         .font(.caption)
                         .foregroundStyle(.orange)
                 case .unregisteredType:

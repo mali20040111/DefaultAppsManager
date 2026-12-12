@@ -42,8 +42,16 @@ final class MockLaunchServicesBackend: LaunchServicesBackend, @unchecked Sendabl
         defaultAppByUTI[utType.identifier]
     }
 
+    private let countsLock = NSLock()
+    private var candidateQueries: [String: Int] = [:]
+
+    func queryCount(for type: UTType) -> Int {
+        countsLock.withLock { candidateQueries[type.identifier, default: 0] }
+    }
+
     func candidateApps(for utType: UTType) -> [AppInfo] {
-        candidatesByUTI[utType.identifier] ?? []
+        countsLock.withLock { candidateQueries[utType.identifier, default: 0] += 1 }
+        return candidatesByUTI[utType.identifier] ?? []
     }
 
     func defaultApp(forURLScheme scheme: String, sampleURL: String) -> AppInfo? {
@@ -112,8 +120,13 @@ final class MockLaunchServicesBackend: LaunchServicesBackend, @unchecked Sendabl
 
 @MainActor
 final class DefaultAppsCoreTests: XCTestCase {
-    private var suiteName: String!
-    private var defaults: UserDefaults!
+    private lazy var defaults: UserDefaults = {
+        let suite = "DefaultAppsCoreTests.\(UUID().uuidString)"
+        addTeardownBlock {
+            UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite)
+        }
+        return UserDefaults(suiteName: suite)!
+    }()
 
     private let appPreview = AppInfo(url: URL(fileURLWithPath: "/System/Applications/Preview.app"), bundleID: "com.apple.Preview", name: "预览", version: "11.0")
     private let appPixelmator = AppInfo(url: URL(fileURLWithPath: "/Applications/Pixelmator.app"), bundleID: "com.pixelmatorteam.pixelmator", name: "Pixelmator", version: "3.5")
@@ -121,19 +134,6 @@ final class DefaultAppsCoreTests: XCTestCase {
     private let appVLC = AppInfo(url: URL(fileURLWithPath: "/Applications/VLC.app"), bundleID: "org.videolan.vlc", name: "VLC", version: "3.0")
     private let appChrome = AppInfo(url: URL(fileURLWithPath: "/Applications/Google Chrome.app"), bundleID: "com.google.Chrome", name: "Google Chrome", version: "130.0")
     private let appSafari = AppInfo(url: URL(fileURLWithPath: "/Applications/Safari.app"), bundleID: "com.apple.Safari", name: "Safari", version: "18.0")
-
-    override func setUp() {
-        super.setUp()
-        suiteName = "DefaultAppsCoreTests.\(UUID().uuidString)"
-        defaults = UserDefaults(suiteName: suiteName)!
-    }
-
-    override func tearDown() {
-        defaults.removePersistentDomain(forName: suiteName)
-        defaults = nil
-        suiteName = nil
-        super.tearDown()
-    }
 
     private func makeStore(
         backend: MockLaunchServicesBackend,
@@ -445,5 +445,268 @@ final class DefaultAppsCoreTests: XCTestCase {
         XCTAssertTrue(prefs2.showTechnicalDetailsInList)
         XCTAssertTrue(prefs2.autoAddUnknownInspectedExtension)
         XCTAssertEqual(prefs2.resolveInitialDestination(), .urlSchemes)
+    }
+}
+
+// MARK: - Association and restore regressions
+
+extension DefaultAppsCoreTests {
+    private func fixture() -> (MockLaunchServicesBackend, LaunchServicesStore) {
+        let backend = MockLaunchServicesBackend()
+        [appPixelmator, appPreview, appChrome, appSafari].forEach(backend.registerApp)
+        backend.utTypeByExtension = ["jpg": .jpeg, "jpeg": .jpeg, "png": .png, "auxpic": .png]
+        backend.defaultAppByUTI = [UTType.jpeg.identifier: appPreview, UTType.png.identifier: appPreview]
+        backend.defaultAppByScheme = ["https": appSafari, "http": appSafari]
+        let specs = ["jpg", "jpeg", "png"].map { ExtensionSpec(ext: $0, description: $0, category: .imageAndDesign) }
+        return (backend, makeStore(backend: backend, exts: specs, schemes: Array(BuiltinCatalog.urlSchemes.prefix(2))))
+    }
+
+    private func preview(
+        _ store: LaunchServicesStore, _ extensions: [String: String], schemes: [String: String] = [:]
+    ) -> BackupImportPlan {
+        store.buildImportPlan(
+            from: DefaultAppsBackup(exportedAt: "", extensions: extensions, urlSchemes: schemes),
+            sourceURL: URL(fileURLWithPath: "/tmp/mock.json")
+        )
+    }
+
+    func testSharedTypeSelectionIsAtomicAndShowsCollateral() async {
+        let (backend, store) = fixture()
+        var plan = preview(store, ["jpg": appPixelmator.bundleID, "jpeg": appPixelmator.bundleID])
+        XCTAssertEqual(plan.selectedActionableCount, 1)
+        plan.selectItem(at: 0, selected: false)
+        XCTAssertTrue(plan.items.allSatisfy { !$0.isSelected })
+        plan.items[1].isSelected = true
+        let report = await store.applyImportPlan(plan)
+        XCTAssertEqual(report.skippedCount, 2)
+        XCTAssertTrue(backend.utiWriteCount.isEmpty)
+        let onlyJpg = preview(store, ["jpg": appPixelmator.bundleID])
+        XCTAssertEqual(onlyJpg.affectedExtensionsByUTI[UTType.jpeg.identifier], ["jpeg", "jpg"])
+        let applied = await store.applyImportPlan(onlyJpg)
+        XCTAssertEqual(applied.changedOperations, 1)
+        XCTAssertEqual(store.bindings[1].currentApp, appPixelmator)
+        XCTAssertEqual(backend.utiWriteCount[UTType.jpeg.identifier], 1)
+    }
+
+    func testDeselectAllAlsoSkipsResolvedConflicts() async {
+        let (backend, store) = fixture()
+        var plan = preview(store, ["jpg": appPixelmator.bundleID, "jpeg": appPreview.bundleID, "png": appPixelmator.bundleID])
+        plan.conflictGroups[0].resolution = .chooseBundleID(appPixelmator.bundleID)
+        XCTAssertEqual(plan.selectedActionableCount, 2)
+        plan.deselectAll()
+        XCTAssertEqual(plan.selectedActionableCount, 0)
+        let report = await store.applyImportPlan(plan)
+        XCTAssertEqual(report.skippedCount, 3)
+        XCTAssertTrue(backend.utiWriteCount.isEmpty)
+    }
+
+    func testUndoNeverRedirectsToAnotherType() async {
+        let (backend, store) = fixture()
+        await store.setDefaultApp(appPixelmator, for: store.bindings[0])
+        backend.utTypeByExtension["jpg"] = .png
+        backend.defaultAppByUTI[UTType.png.identifier] = appChrome
+        store.reloadSync()
+        await store.undoChange(store.changeHistory[0])
+        XCTAssertEqual(backend.utiWriteCount[UTType.png.identifier, default: 0], 0)
+        XCTAssertEqual(backend.defaultApp(for: .png), appChrome)
+        XCTAssertEqual(store.changeHistory.count, 1)
+    }
+
+    func testStaleUndoPreservesLaterChangesAndRecognizesExternalRestore() async {
+        let (backend, store) = fixture()
+        await store.setDefaultApp(appPixelmator, for: store.bindings[0])
+        let item = store.changeHistory[0]
+        backend.defaultAppByUTI[UTType.jpeg.identifier] = appChrome
+        await store.undoChange(item)
+        XCTAssertEqual(backend.defaultApp(for: .jpeg), appChrome)
+        XCTAssertEqual(store.changeHistory.count, 1)
+        backend.defaultAppByUTI[UTType.jpeg.identifier] = appPreview
+        let restored = await store.undoChange(item)
+        XCTAssertEqual(restored?.status, .alreadyMatched)
+        XCTAssertTrue(store.changeHistory.isEmpty)
+        XCTAssertEqual(backend.utiWriteCount[UTType.jpeg.identifier], 1)
+    }
+
+    func testImportRejectsMissingOrRemappedTypeAndChangedSibling() async {
+        for (ext, type) in [("jpg", UTType.png), ("jpg", nil), ("jpeg", UTType.png)] {
+            let (backend, store) = fixture()
+            let plan = preview(store, ["jpg": appPixelmator.bundleID])
+            backend.utTypeByExtension[ext] = type
+            let report = await store.applyImportPlan(plan)
+            XCTAssertEqual(report.failedOperations, 1)
+            XCTAssertEqual(report.toastStyle, .error)
+            XCTAssertFalse(report.updatedPlan.items.contains { $0.outcome == .pending })
+            XCTAssertTrue(backend.utiWriteCount.isEmpty)
+            XCTAssertTrue(store.changeHistory.isEmpty)
+        }
+    }
+
+    func testReloadDuringAddAndRemovePreservesLatestEdits() async throws {
+        let (_, store) = fixture()
+        for add in [true, false] {
+            store.reloadAllAsync()
+            XCTAssertNil(store.makeBackup())
+            if add {
+                store.addCustomExtension("auxpic")
+                store.addCustomURLScheme("review")
+            } else {
+                store.removeCustomExtension("auxpic")
+                store.removeCustomURLScheme("review")
+            }
+            for _ in 0..<200 where store.isLoading { try await Task.sleep(for: .milliseconds(5)) }
+            XCTAssertFalse(store.isLoading)
+            XCTAssertEqual(store.isExtensionManaged("auxpic"), add)
+            XCTAssertEqual(store.urlSchemeBindings.contains { $0.id == "review" }, add)
+            XCTAssertNotNil(store.makeBackup())
+        }
+    }
+
+    func testImportKeyNormalizationAndConflictingSchemeTargets() async {
+        let (backend, store) = fixture()
+        let invalid = preview(store, [:], schemes: [
+            "HTTPS": appChrome.bundleID, "https": appPixelmator.bundleID, "foo://host": appSafari.bundleID
+        ])
+        XCTAssertEqual(invalid.invalidEntryCount, 2)
+        XCTAssertTrue(invalid.hasOnlyUnavailableItems)
+        let report = await store.applyImportPlan(invalid)
+        XCTAssertTrue(backend.schemeWriteCount.isEmpty)
+        XCTAssertEqual(report.unavailableCount, 2)
+        let plan = preview(store, [".JPG": appPixelmator.bundleID, "jpg": appPixelmator.bundleID],
+                           schemes: ["HTTPS://": appChrome.bundleID, "https": appChrome.bundleID])
+        XCTAssertEqual(plan.items.count, 2)
+        await store.applyImportPlan(plan)
+        XCTAssertEqual(backend.schemeWriteCount, ["https": 1])
+        XCTAssertEqual(backend.utiWriteCount, [UTType.jpeg.identifier: 1])
+    }
+
+    func testUnconfirmedImportDoesNotPersistOrCreateHistory() async {
+        let (backend, store) = fixture()
+        for behavior in [MockLaunchServicesBackend.WriteBehavior.cancel, .fail("error"), .succeedWithoutPersisting] {
+            backend.utiWriteBehavior[UTType.png.identifier] = behavior
+            backend.schemeWriteBehavior["review"] = behavior
+            let plan = preview(store, ["auxpic": appPixelmator.bundleID], schemes: ["review": appChrome.bundleID])
+            let report = await store.applyImportPlan(plan)
+            XCTAssertEqual(report.unsuccessfulOperations, 2)
+            XCTAssertTrue(store.customExtensions.isEmpty && store.customURLSchemes.isEmpty)
+            XCTAssertTrue(store.changeHistory.isEmpty)
+            XCTAssertNil(defaults.object(forKey: "DefaultAppsManager.customExtensions"))
+            XCTAssertNil(defaults.object(forKey: "DefaultAppsManager.customURLSchemes"))
+        }
+    }
+
+    func testSuccessfulImportTracksNewKeysAndCanUndoFileAndScheme() async {
+        let (backend, store) = fixture()
+        backend.defaultAppByScheme["review"] = appSafari
+        store.inspectDroppedFile(url: URL(fileURLWithPath: "/tmp/test.png"))
+        let plan = preview(store, ["auxpic": appPixelmator.bundleID], schemes: ["review": appChrome.bundleID])
+        let report = await store.applyImportPlan(plan)
+        XCTAssertEqual(report.changedOperations, 2)
+        XCTAssertEqual(store.changeHistory.count, 2)
+        XCTAssertEqual(store.customExtensions, ["auxpic"])
+        XCTAssertEqual(store.customURLSchemes, ["review"])
+        XCTAssertEqual(store.droppedInspection?.globalDefaultApp, appPixelmator)
+        XCTAssertEqual(store.makeBackup()?.urlSchemes["review"], appChrome.bundleID)
+        for item in store.changeHistory { await store.undoChange(item) }
+        XCTAssertTrue(store.changeHistory.isEmpty)
+        XCTAssertEqual(store.droppedInspection?.globalDefaultApp, appPreview)
+        XCTAssertEqual(backend.defaultAppByScheme["review"], appSafari)
+    }
+
+    func testBatchAndUndoRefreshDropAndScanEachUTIOnce() async {
+        let (backend, store) = fixture()
+        XCTAssertEqual(backend.queryCount(for: .jpeg), 1)
+        store.inspectDroppedFile(url: URL(fileURLWithPath: "/tmp/test.jpg"))
+        await store.setDefaultAppBatch(appPixelmator, for: store.bindings, title: "test")
+        XCTAssertEqual(backend.queryCount(for: .jpeg), 2)
+        XCTAssertEqual(backend.queryCount(for: .png), 2)
+        XCTAssertEqual(store.droppedInspection?.globalDefaultApp, appPixelmator)
+        XCTAssertEqual(store.cachedAppSummaries.first?.ownedCount, 3)
+        for item in store.changeHistory { await store.undoChange(item) }
+        XCTAssertEqual(store.droppedInspection?.globalDefaultApp, appPreview)
+        XCTAssertEqual(store.bindings[0].currentApp, appPreview)
+        XCTAssertEqual(store.cachedAppSummaries.first?.app, appPreview)
+    }
+
+    func testBrowserChangeStopsOnCancellationAndReportsPartialFailure() async {
+        let (backend, store) = fixture()
+        backend.schemeWriteBehavior["https"] = .cancel
+        await store.setWebBrowser(appChrome)
+        XCTAssertNil(backend.schemeWriteCount["http"])
+        XCTAssertTrue(store.toast?.text.contains("未执行") == true)
+        backend.schemeWriteBehavior["https"] = .succeed
+        backend.schemeWriteBehavior["http"] = .fail("denied")
+        let results = await store.setWebBrowser(appChrome)
+        XCTAssertEqual(results.map(\.status), [.changed, .failed("denied")])
+        XCTAssertEqual(store.toast?.style, .warning)
+        XCTAssertTrue(store.toast?.text.contains("HTTPS 已更改") == true)
+        XCTAssertTrue(store.toast?.text.contains("HTTP 失败") == true)
+        XCTAssertEqual(store.changeHistory.count, 1)
+        backend.defaultAppByScheme["https"] = appPixelmator
+        await store.undoChange(store.changeHistory[0])
+        XCTAssertEqual(backend.defaultAppByScheme["https"], appPixelmator)
+        XCTAssertEqual(store.changeHistory.count, 1)
+    }
+
+    func testEmptyBackupAndUnsupportedApplicationAreRejected() {
+        let store = makeStore(backend: MockLaunchServicesBackend(), exts: [])
+        XCTAssertNil(store.makeBackup())
+        XCTAssertNil(store.inspectDroppedFile(url: appPixelmator.url))
+        XCTAssertEqual(store.toast?.style, .warning)
+        XCTAssertNil(AssociationKey.scheme("http:s"))
+        XCTAssertNil(AssociationKey.fileExtension("bad\next"))
+    }
+}
+
+extension DefaultAppsCoreTests {
+    func testImportRejectsNewCollateralExtensionsAndChangedDefaults() async {
+        let (backend, store) = fixture()
+        let plan = preview(store, ["png": appPixelmator.bundleID], schemes: ["https": appChrome.bundleID])
+        backend.utTypeByExtension["jpg"] = .png
+        backend.defaultAppByScheme["https"] = appPixelmator
+        let report = await store.applyImportPlan(plan)
+        XCTAssertEqual(report.failedOperations, 2)
+        XCTAssertTrue(backend.utiWriteCount.isEmpty)
+        XCTAssertTrue(backend.schemeWriteCount.isEmpty)
+        XCTAssertEqual(backend.defaultAppByScheme["https"], appPixelmator)
+    }
+
+    func testConflictingRestoreValidatesEveryMemberAndHasOneUndo() async {
+        let (backend, store) = fixture()
+        let backup = ["jpg": appPixelmator.bundleID, "jpeg": appPreview.bundleID]
+        var plan = preview(store, backup)
+        plan.conflictGroups[0].resolution = .chooseBundleID(appPixelmator.bundleID)
+        backend.utTypeByExtension["jpg"] = .png
+        let failed = await store.applyImportPlan(plan)
+        XCTAssertEqual(failed.failedOperations, 1)
+        XCTAssertTrue(backend.utiWriteCount.isEmpty)
+        backend.utTypeByExtension["jpg"] = .jpeg
+        store.reloadSync()
+        plan = preview(store, backup)
+        plan.conflictGroups[0].resolution = .chooseBundleID(appPixelmator.bundleID)
+        await store.applyImportPlan(plan)
+        XCTAssertEqual(store.changeHistory.count, 1)
+        await store.undoChange(store.changeHistory[0])
+        XCTAssertEqual(backend.defaultApp(for: .jpeg), appPreview)
+        XCTAssertTrue(store.changeHistory.isEmpty)
+    }
+
+    func testBatchRejectsNewAliasInSelectedGroup() async {
+        let (backend, store) = fixture()
+        backend.utTypeByExtension["jpg"] = .png
+        let report = await store.setDefaultAppBatch(appPixelmator, for: store.bindings, title: "test")
+        XCTAssertEqual(report.failedGroupCount, 2)
+        XCTAssertTrue(backend.utiWriteCount.isEmpty)
+    }
+
+    func testBatchRejectsDriftAndRetainsSuccessfulResults() async {
+        let (backend, store) = fixture()
+        let plan = store.buildBatchImpactPlan(targetApp: appPixelmator, for: store.bindings, title: "test")
+        var selected = plan
+        for i in selected.groups.indices { selected.groups[i].isSelected = true }
+        backend.utTypeByExtension["jpg"] = .pdf
+        let report = await store.executeBatchPlan(selected)
+        XCTAssertEqual(report.failedGroupCount, 1)
+        XCTAssertEqual(report.changedGroupCount, 1)
+        XCTAssertEqual(backend.utiWriteCount, [UTType.png.identifier: 1])
     }
 }

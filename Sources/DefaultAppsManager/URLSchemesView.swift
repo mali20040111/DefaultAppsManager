@@ -20,12 +20,10 @@ struct URLSchemesView: View {
         }
     }
 
-    private func schemes(in category: URLSchemeCategory) -> [URLSchemeBinding] {
-        filteredSchemes.filter { $0.spec.category == category }
-    }
-
     var body: some View {
-        VStack(spacing: 0) {
+        let filteredSchemes = self.filteredSchemes
+        let byCategory = Dictionary(grouping: filteredSchemes, by: \.spec.category)
+        return VStack(spacing: 0) {
             if filteredSchemes.isEmpty {
                 ContentUnavailableView {
                     Label("没有匹配的链接协议", systemImage: "link.badge.plus")
@@ -41,7 +39,7 @@ struct URLSchemesView: View {
                 ScrollViewReader { proxy in
                     List(selection: $selectedScheme) {
                         ForEach(URLSchemeCategory.allCases) { category in
-                            let items = schemes(in: category)
+                            let items = byCategory[category] ?? []
                             if !items.isEmpty {
                                 Section {
                                     ForEach(items) { item in

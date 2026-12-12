@@ -23,6 +23,8 @@ public enum BackendMutationError: Error, LocalizedError, Equatable, Sendable {
 /// Replaceable abstraction over macOS LaunchServices / NSWorkspace so reads, writes,
 /// and read-back verification can be unit-tested deterministically without touching system state.
 public protocol LaunchServicesBackend: Sendable {
+    func association(for type: UTType, info: (URL) -> AppInfo) -> (AppInfo?, [AppInfo])
+    func association(for spec: URLSchemeSpec, info: (URL) -> AppInfo) -> (AppInfo?, [AppInfo])
     func scanInstalledApps() -> [AppInfo]
     func resolveUTType(forExtension ext: String) -> UTType?
     func defaultApp(for utType: UTType) -> AppInfo?
@@ -38,7 +40,18 @@ public protocol LaunchServicesBackend: Sendable {
     func clearPerFileOverride(at url: URL) -> Bool
 }
 
-public final class SystemLaunchServicesBackend: LaunchServicesBackend, @unchecked Sendable {
+public extension LaunchServicesBackend {
+    func association(for type: UTType, info: (URL) -> AppInfo) -> (AppInfo?, [AppInfo]) {
+        (defaultApp(for: type), candidateApps(for: type))
+    }
+
+    func association(for spec: URLSchemeSpec, info: (URL) -> AppInfo) -> (AppInfo?, [AppInfo]) {
+        (defaultApp(forURLScheme: spec.scheme, sampleURL: spec.sampleURL),
+         candidateApps(forURLScheme: spec.scheme, sampleURL: spec.sampleURL))
+    }
+}
+
+public final class SystemLaunchServicesBackend: LaunchServicesBackend {
     public init() {}
 
     public func scanInstalledApps() -> [AppInfo] {
@@ -73,9 +86,14 @@ public final class SystemLaunchServicesBackend: LaunchServicesBackend, @unchecke
     }
 
     public func candidateApps(for utType: UTType) -> [AppInfo] {
-        let current = defaultApp(for: utType)
-        let raw = NSWorkspace.shared.urlsForApplications(toOpen: utType).map(AppInfo.from)
-        return Self.deduplicateApps(raw, prioritizing: current)
+        association(for: utType, info: AppInfo.from).1
+    }
+
+    public func association(for type: UTType, info: (URL) -> AppInfo) -> (AppInfo?, [AppInfo]) {
+        let workspace = NSWorkspace.shared
+        let current = workspace.urlForApplication(toOpen: type).map(info)
+        let apps = workspace.urlsForApplications(toOpen: type).map(info)
+        return (current, Self.deduplicateApps(apps, prioritizing: current))
     }
 
     public func defaultApp(forURLScheme scheme: String, sampleURL: String) -> AppInfo? {
@@ -84,10 +102,19 @@ public final class SystemLaunchServicesBackend: LaunchServicesBackend, @unchecke
     }
 
     public func candidateApps(forURLScheme scheme: String, sampleURL: String) -> [AppInfo] {
-        guard let url = URL(string: sampleURL) else { return [] }
-        let current = defaultApp(forURLScheme: scheme, sampleURL: sampleURL)
-        let raw = NSWorkspace.shared.urlsForApplications(toOpen: url).map(AppInfo.from)
-        return Self.deduplicateApps(raw, prioritizing: current)
+        urlAssociation(sampleURL, info: AppInfo.from).1
+    }
+
+    public func association(for spec: URLSchemeSpec, info: (URL) -> AppInfo) -> (AppInfo?, [AppInfo]) {
+        urlAssociation(spec.sampleURL, info: info)
+    }
+
+    private func urlAssociation(_ sampleURL: String, info: (URL) -> AppInfo) -> (AppInfo?, [AppInfo]) {
+        guard let url = URL(string: sampleURL) else { return (nil, []) }
+        let workspace = NSWorkspace.shared
+        let current = workspace.urlForApplication(toOpen: url).map(info)
+        let apps = workspace.urlsForApplications(toOpen: url).map(info)
+        return (current, Self.deduplicateApps(apps, prioritizing: current))
     }
 
     public func appInfo(forBundleID bundleID: String) -> AppInfo? {

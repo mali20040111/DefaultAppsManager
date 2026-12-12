@@ -29,17 +29,10 @@ struct ByAppManagementView: View {
         }
     }
 
-    /// Strict match against currently visible search/filter results so 0 results clears old details.
-    private var selectedSummary: LaunchServicesStore.AppSummary? {
-        guard !summaries.isEmpty else { return nil }
-        if let id = selectedAppID, let match = summaries.first(where: { $0.id == id }) {
-            return match
-        }
-        return summaries.first
-    }
-
     var body: some View {
-        HSplitView {
+        let summaries = self.summaries
+        let selectedSummary = selectedAppID.flatMap { id in summaries.first { $0.id == id } }
+        return HSplitView {
             // Left: App List (uses single toolbar search box; no duplicate local search input)
             VStack(spacing: 0) {
                 Picker("", selection: $onlyOwnedApps) {
@@ -93,7 +86,7 @@ struct ByAppManagementView: View {
                     .listStyle(.inset)
                 }
             }
-            .frame(minWidth: 235, idealWidth: 265, maxWidth: 330)
+            .frame(minWidth: 235, idealWidth: 265, maxWidth: 330, maxHeight: .infinity, alignment: .top)
 
             // Right: Selected App Details (clears cleanly when search/filter yields 0 matches)
             if let current = selectedSummary {
@@ -118,26 +111,16 @@ struct ByAppManagementView: View {
         .onChange(of: preselectedAppBundleID) { _, _ in
             applyPreselectionIfNeeded()
         }
-        .onChange(of: effectiveQuery) { _, _ in
-            if summaries.isEmpty {
-                selectedAppID = nil
-            } else if let current = selectedAppID, !summaries.contains(where: { $0.id == current }) {
-                selectedAppID = summaries.first?.id
-            }
-        }
-        .onChange(of: onlyOwnedApps) { _, _ in
-            if summaries.isEmpty {
-                selectedAppID = nil
-            } else if let current = selectedAppID, !summaries.contains(where: { $0.id == current }) {
-                selectedAppID = summaries.first?.id
-            }
+        .onChange(of: summaries.map(\.id)) { _, ids in
+            if let current = selectedAppID, ids.contains(current) { return }
+            selectedAppID = ids.first
         }
     }
 
     private func applyPreselectionIfNeeded() {
         if let target = preselectedAppBundleID {
-            selectedAppID = target
             onlyOwnedApps = false
+            selectedAppID = store.cachedAppSummaries.contains { $0.id == target } ? target : nil
             preselectedAppBundleID = nil
         } else if selectedAppID == nil {
             selectedAppID = summaries.first?.id

@@ -50,7 +50,7 @@ macOS has no central "Default Apps" dashboard like Windows 11 Settings. Changing
   - Inspect every extension an app currently owns vs. declares support for, and claim supported types in a single reviewed batch.
 - **Drag-and-Drop & Per-File Override Diagnostics (`⌘O`)**
   - Drop any file (or choose via `⌘O`) to inspect its global default handler, system UTI, and macOS extended attribute (`com.apple.LaunchServices.OpenWith`) per-file override — with one-click override removal.
-  - Drop any `.app` bundle directly onto the window to jump straight to that app's management pane.
+  - Drop an `.app` bundle to open its management pane. If it owns or supports none of the listed file types, the app displays a message.
 - **URL Schemes Management**
   - Manage `https`, `http`, `mailto`, `feed`, `webcal`, `ssh`, `sftp`, `ftp`, `smb`, `vnc`, `git`, `tel`, `magnet`, and add any custom URL scheme (e.g. `vscode://`, `obsidian://`).
 - **Batch Impact Preview & Shared-UTI Deduplication**
@@ -59,9 +59,11 @@ macOS has no central "Default Apps" dashboard like Windows 11 Settings. Changing
 - **Conflict-Aware Backup & Restore (JSON)**
   - Export and restore both file associations and URL schemes (backward-compatible with legacy JSON backups).
   - Detects **shared-UTI conflicts** before applying, lets you pick a winner or skip each conflict group, distinguishes unavailable items from matched items, and shows verifiable per-item outcomes after restore.
+  - The restore preview groups extensions by UTI and shows known aliases, including those outside the backup. Changes to a type or its default app can invalidate a pending operation.
+  - Equivalent scheme keys are merged. Conflicting targets for the same key are flagged for correction. Custom entries are added only after verification.
 - **Verified Read-Back & Safe Undo**
   - Every single, batch, restore, and undo change performs read-back verification against LaunchServices.
-  - If an undo is cancelled, fails, or does not persist on read-back, the history entry is retained so you can retry cleanly.
+  - Session history includes verified changes with a known previous app, including restores. Undo checks the original type and current app to protect later changes. Cancelled, failed, or unverified attempts keep their history entries.
 - **Native macOS Settings (`⌘,`)**
   - Configure startup page (Overview / All File Types / Last Visited), inline technical details in list rows, and whether inspecting unknown extensions auto-adds them to your managed list.
 
@@ -70,7 +72,7 @@ macOS has no central "Default Apps" dashboard like Windows 11 Settings. Changing
 ### Download from GitHub Releases (Recommended)
 
 1. Open the [**Releases**](https://github.com/mali20040111/DefaultAppsManager/releases) page.
-2. Download `DefaultAppsManager-2.1.0-macOS-arm64.dmg` (or `.zip`).
+2. Download `DefaultAppsManager-2.1.1-macOS-arm64.dmg` (or `.zip`).
 3. Open the `.dmg` and drag **DefaultAppsManager.app** into **Applications**.
 
 > **Note on unsigned / ad-hoc builds:** Since this open-source build is ad-hoc signed rather than Apple-notarized, macOS Gatekeeper may show a warning on first launch. You can allow it in **System Settings → Privacy & Security → Open Anyway**, or run:

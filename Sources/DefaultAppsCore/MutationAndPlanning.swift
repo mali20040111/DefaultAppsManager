@@ -322,6 +322,7 @@ public struct BackupImportItem: Identifiable, Equatable, Sendable {
         case appNotInstalled
         case unregisteredType
         case sharedUTIConflict
+        case invalidEntry
     }
 
     public let id: String
@@ -370,19 +371,39 @@ public struct BackupImportPlan: Identifiable, Equatable, Sendable {
     public let exportedAt: String
     public var items: [BackupImportItem]
     public var conflictGroups: [BackupUTIConflictGroup]
+    public let affectedExtensionsByUTI: [String: [String]]
 
     public init(
         id: UUID = UUID(),
         sourceURL: URL,
         exportedAt: String,
         items: [BackupImportItem],
-        conflictGroups: [BackupUTIConflictGroup] = []
+        conflictGroups: [BackupUTIConflictGroup] = [],
+        affectedExtensionsByUTI: [String: [String]] = [:]
     ) {
         self.id = id
         self.sourceURL = sourceURL
         self.exportedAt = exportedAt
         self.items = items
         self.conflictGroups = conflictGroups
+        self.affectedExtensionsByUTI = affectedExtensionsByUTI
+    }
+
+    public mutating func selectItem(at index: Int, selected: Bool) {
+        let item = items[index]
+        guard item.status == .willChange else { return }
+        guard let uti = item.utiIdentifier else {
+            items[index].isSelected = selected
+            return
+        }
+        for i in items.indices where items[i].utiIdentifier == uti && items[i].status == .willChange {
+            items[i].isSelected = selected
+        }
+    }
+
+    public mutating func deselectAll() {
+        for i in items.indices { items[i].isSelected = false }
+        for i in conflictGroups.indices { conflictGroups[i].resolution = .skip }
     }
 
     public var actionableCount: Int {
@@ -401,8 +422,12 @@ public struct BackupImportPlan: Identifiable, Equatable, Sendable {
         items.filter { $0.status == .unregisteredType }.count
     }
 
+    public var invalidEntryCount: Int {
+        items.filter { $0.status == .invalidEntry }.count
+    }
+
     public var unavailableCount: Int {
-        appNotInstalledCount + unregisteredTypeCount
+        appNotInstalledCount + unregisteredTypeCount + invalidEntryCount
     }
 
     public var unresolvedConflictCount: Int {
@@ -417,7 +442,8 @@ public struct BackupImportPlan: Identifiable, Equatable, Sendable {
     }
 
     public var selectedActionableCount: Int {
-        items.filter { $0.isSelected && $0.status == .willChange }.count + resolvedConflictActionableCount
+        let selected = items.filter { $0.isSelected && $0.status == .willChange }
+        return Set(selected.map { $0.utiIdentifier ?? $0.id }).count + resolvedConflictActionableCount
     }
 
     /// Strict rule: "完全一致" is TRUE ONLY when the backup is non-empty and EVERY single entry is already matched.
@@ -470,29 +496,29 @@ public struct BackupApplyReport: Equatable, Sendable {
         cancelledOperations + notAppliedOperations + failedOperations
     }
 
+    public var unavailableCount: Int {
+        updatedPlan.items.filter {
+            if case .unavailable = $0.outcome { return true }
+            return false
+        }.count
+    }
+
     public var toastStyle: ToastMessage.Style {
-        if attemptedOperations == 0 {
-            return .info
-        }
-        if unsuccessfulOperations == 0 {
-            return .success
-        }
-        if changedOperations == 0 && alreadyMatchedOperations == 0 {
-            return .error
-        }
-        return .warning
+        if unsuccessfulOperations > 0 && changedOperations + alreadyMatchedOperations == 0 { return .error }
+        if unsuccessfulOperations > 0 || unavailableCount > 0 || skippedCount > 0 { return .warning }
+        return changedOperations > 0 ? .success : .info
     }
 
     public var summaryText: String {
-        if attemptedOperations == 0 {
-            return "未执行任何恢复操作（\(skippedCount) 项已跳过或未解决冲突）"
-        }
-        if unsuccessfulOperations == 0 {
-            return "配置恢复完成：已成功应用 \(changedOperations) 组变更"
-        }
-        if changedOperations == 0 && alreadyMatchedOperations == 0 {
-            return "配置恢复失败：\(attemptedOperations) 组操作均未生效（失败 \(failedOperations)、取消 \(cancelledOperations)、未生效 \(notAppliedOperations)）"
-        }
-        return "配置部分恢复：成功 \(changedOperations) 组，失败 \(failedOperations) 组，取消 \(cancelledOperations) 组，未生效 \(notAppliedOperations) 组"
+        var parts = [String]()
+        if changedOperations > 0 { parts.append("已更改 \(changedOperations) 组") }
+        if alreadyMatchedOperations > 0 { parts.append("已一致 \(alreadyMatchedOperations) 组") }
+        if failedOperations > 0 { parts.append("失败 \(failedOperations) 组") }
+        if cancelledOperations > 0 { parts.append("取消 \(cancelledOperations) 组") }
+        if notAppliedOperations > 0 { parts.append("未生效 \(notAppliedOperations) 组") }
+        if skippedCount > 0 { parts.append("跳过 \(skippedCount) 项") }
+        if unavailableCount > 0 { parts.append("不可用 \(unavailableCount) 项") }
+        let title = attemptedOperations == 0 ? "未执行恢复" : "配置恢复结果"
+        return parts.isEmpty ? title : title + "：" + parts.joined(separator: "，")
     }
 }

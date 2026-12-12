@@ -63,8 +63,8 @@ struct ContentView: View {
         }
     }
 
-    private var filteredBindings: [ExtensionBinding] {
-        var list = baseBindingsForDestination
+    private func filtered(_ source: [ExtensionBinding]) -> [ExtensionBinding] {
+        var list = source
 
         switch filterMode {
         case .all:
@@ -76,7 +76,7 @@ struct ContentView: View {
         case .multiCandidate:
             list = list.filter { $0.candidateApps.count > 1 }
         case .sharedUTI:
-            list = list.filter { !store.sharedExtensions(for: $0).isEmpty }
+            list = list.filter { store.sharedExtensionsByUTI[$0.utiIdentifier] != nil }
         }
 
         let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -108,21 +108,16 @@ struct ContentView: View {
         }
     }
 
-    private var selectedBindingObjects: [ExtensionBinding] {
-        let source = isFileTypesDestination ? filteredBindings : store.bindings
-        return source.filter { selectedExtensions.contains($0.spec.ext) }
-    }
-
     private var defaultAppsCount: Int {
         store.cachedAppSummaries.filter { $0.ownedCount > 0 }.count
     }
 
-    private var navigationSubtitleText: String {
+    private func subtitle(visible: Int, total: Int) -> String {
         switch activeDestination {
         case .overview:
             return "\(store.bindings.count) 项文件类型 · \(defaultAppsCount) 个默认应用"
         case .allTypes, .category:
-            return "显示 \(filteredBindings.count) / \(baseBindingsForDestination.count) 项"
+            return "显示 \(visible) / \(total) 项"
         case .byApp:
             return "\(defaultAppsCount) 个默认应用 · 共 \(store.cachedAppSummaries.count) 个支持应用"
         case .urlSchemes:
@@ -131,7 +126,11 @@ struct ContentView: View {
     }
 
     var body: some View {
-        NavigationSplitView {
+        let base = baseBindingsForDestination
+        let visible = filtered(base)
+        let selectable = isFileTypesDestination ? visible : store.bindings
+        let selected = selectable.filter { selectedExtensions.contains($0.spec.ext) }
+        return NavigationSplitView {
             sidebar
                 .navigationSplitViewColumnWidth(min: 196, ideal: 214, max: 255)
         } detail: {
@@ -142,7 +141,7 @@ struct ContentView: View {
                         Divider()
                     }
 
-                    detailBody
+                    detailBody(visible: visible, selected: selected)
                 }
 
                 VStack(spacing: 8) {
@@ -170,7 +169,7 @@ struct ContentView: View {
             }
             .inspector(isPresented: $showInspector) {
                 ExtensionInspectorView(
-                    selectedBindings: selectedBindingObjects,
+                    selectedBindings: selected,
                     onSelectExtension: { ext in
                         jumpToExtension(ext, openInspector: true)
                     },
@@ -188,7 +187,7 @@ struct ContentView: View {
             }
         }
         .navigationTitle(activeDestination.title)
-        .navigationSubtitle(navigationSubtitleText)
+        .navigationSubtitle(subtitle(visible: visible.count, total: base.count))
         .searchable(
             text: $searchText,
             placement: .toolbar,
@@ -247,10 +246,12 @@ struct ContentView: View {
                             importPlan = plan
                         }
                     }
+                    .disabled(store.isLoading || store.isMutating)
 
                     Button("导出配置…") {
                         store.exportBackup()
                     }
+                    .disabled(store.isLoading || store.isMutating)
 
                     Divider()
 
@@ -292,11 +293,11 @@ struct ContentView: View {
             }
         }
         .onChange(of: filterMode) { _, _ in
-            pruneHiddenSelections()
+            pruneHiddenSelections(visible)
         }
         .onChange(of: searchText) { _, _ in
             if isFileTypesDestination {
-                pruneHiddenSelections()
+                pruneHiddenSelections(visible)
             }
         }
         .sheet(isPresented: $showAddExtensionSheet) {
@@ -352,7 +353,7 @@ struct ContentView: View {
     // MARK: - Navigation Helpers
 
     private func jumpToExtension(_ ext: String, openInspector: Bool) {
-        suppressNextSelectionCleanup = true
+        suppressNextSelectionCleanup = selection != .allTypes
         searchText = ""
         filterMode = .all
         selection = .allTypes
@@ -363,7 +364,7 @@ struct ContentView: View {
     }
 
     private func jumpToApp(_ bundleID: String) {
-        suppressNextSelectionCleanup = true
+        suppressNextSelectionCleanup = selection != .byApp
         searchText = ""
         selectedExtensions.removeAll()
         showInspector = false
@@ -372,7 +373,7 @@ struct ContentView: View {
     }
 
     private func jumpToURLScheme(_ scheme: String) {
-        suppressNextSelectionCleanup = true
+        suppressNextSelectionCleanup = selection != .urlSchemes
         searchText = ""
         selectedExtensions.removeAll()
         showInspector = false
@@ -380,7 +381,7 @@ struct ContentView: View {
         selection = .urlSchemes
     }
 
-    private func pruneHiddenSelections() {
+    private func pruneHiddenSelections(_ filteredBindings: [ExtensionBinding]) {
         guard !selectedExtensions.isEmpty else { return }
         let visibleIDs = Set(filteredBindings.map(\.spec.ext))
         let pruned = selectedExtensions.intersection(visibleIDs)
@@ -440,7 +441,7 @@ struct ContentView: View {
     // MARK: - Detail Body
 
     @ViewBuilder
-    private var detailBody: some View {
+    private func detailBody(visible: [ExtensionBinding], selected: [ExtensionBinding]) -> some View {
         switch activeDestination {
         case .overview:
             OverviewView(
@@ -484,14 +485,14 @@ struct ContentView: View {
                 onAddScheme: { showAddURLSchemeSheet = true }
             )
         case .allTypes, .category:
-            extensionsListView
+            extensionsListView(filteredBindings: visible, selectedBindingObjects: selected)
         }
     }
 
     // MARK: - Extensions List View
 
     @ViewBuilder
-    private var extensionsListView: some View {
+    private func extensionsListView(filteredBindings: [ExtensionBinding], selectedBindingObjects: [ExtensionBinding]) -> some View {
         GeometryReader { geo in
             let isCompact = geo.size.width < 660
 
@@ -866,6 +867,7 @@ struct ContentView: View {
                     Button("清空记录") {
                         store.clearHistory()
                     }
+                    .disabled(store.isMutating)
                     .buttonStyle(.link)
                     .font(.callout)
                 }
@@ -878,7 +880,7 @@ struct ContentView: View {
                 ContentUnavailableView(
                     "暂无更改记录",
                     systemImage: "clock",
-                    description: Text("本次会话中修改过的默认应用会记录在此，支持一键撤销。")
+                    description: Text("本次会话中已生效且原应用已知的更改可在此撤销，包括从备份恢复的关联。")
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
@@ -906,6 +908,7 @@ struct ContentView: View {
                                         await store.undoChange(item)
                                     }
                                 }
+                                .disabled(store.isMutating)
                                 .buttonStyle(.bordered)
                                 .controlSize(.small)
                             }
@@ -929,6 +932,7 @@ struct ContentView: View {
             .padding(14)
         }
         .frame(width: 480, height: 380)
+        .interactiveDismissDisabled(store.isMutating)
     }
 
     // MARK: - Floating HUDs
@@ -944,7 +948,7 @@ struct ContentView: View {
                 ProgressView(value: progress.fraction)
                     .frame(width: 190)
             }
-            Text("\(progress.completedGroups)/\(progress.totalGroups) 组 UTI · \(progress.affectedSuffixCount) 个后缀")
+            Text("\(progress.completedGroups)/\(progress.totalGroups) 组 · 影响 \(progress.affectedSuffixCount) 项")
                 .font(.caption.monospacedDigit())
                 .foregroundStyle(.secondary)
         }

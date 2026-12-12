@@ -19,6 +19,7 @@ struct OverviewView: View {
     }
 
     private var matchingExtensions: [ExtensionBinding] {
+        let trimmedQuery = self.trimmedQuery
         guard !trimmedQuery.isEmpty else { return [] }
         let cleanExt = trimmedQuery.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
         return store.bindings.filter { b in
@@ -30,6 +31,7 @@ struct OverviewView: View {
     }
 
     private var matchingApps: [LaunchServicesStore.AppSummary] {
+        let trimmedQuery = self.trimmedQuery
         guard !trimmedQuery.isEmpty else { return [] }
         return store.cachedAppSummaries.filter { item in
             item.app.name.localizedCaseInsensitiveContains(trimmedQuery)
@@ -38,6 +40,7 @@ struct OverviewView: View {
     }
 
     private var matchingSchemes: [URLSchemeBinding] {
+        let trimmedQuery = self.trimmedQuery
         guard !trimmedQuery.isEmpty else { return [] }
         let clean = trimmedQuery.lowercased().replacingOccurrences(of: "://", with: "")
         return store.urlSchemeBindings.filter { item in
@@ -67,6 +70,9 @@ struct OverviewView: View {
 
     @ViewBuilder
     private var overviewSearchResultsView: some View {
+        let matchingExtensions = self.matchingExtensions
+        let matchingApps = self.matchingApps
+        let matchingSchemes = self.matchingSchemes
         if matchingExtensions.isEmpty && matchingApps.isEmpty && matchingSchemes.isEmpty {
             ContentUnavailableView {
                 Label("未找到与「\(trimmedQuery)」相关的项目", systemImage: "magnifyingglass")
@@ -460,12 +466,7 @@ struct OverviewView: View {
                         ForEach(candidates) { app in
                             Button {
                                 Task {
-                                    if let httpsBinding {
-                                        await store.setDefaultApp(app, for: httpsBinding)
-                                    }
-                                    if let httpBinding, httpBinding.currentApp?.bundleID != app.bundleID {
-                                        await store.setDefaultApp(app, for: httpBinding)
-                                    }
+                                    await store.setWebBrowser(app)
                                 }
                             } label: {
                                 HStack {
@@ -488,7 +489,7 @@ struct OverviewView: View {
                 .menuStyle(.borderedButton)
                 .controlSize(.small)
                 .fixedSize()
-                .disabled(candidates.isEmpty)
+                .disabled(candidates.isEmpty || store.isMutating)
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 11)

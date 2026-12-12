@@ -590,3 +590,21 @@ public enum BuiltinCatalog {
         .init(scheme: "magnet", description: "磁力下载链接", sampleURL: "magnet:?xt=urn:btih:0000000000000000000000000000000000000000", category: .mediaAndOther),
     ]
 }
+
+public enum AssociationKey {
+    public static func fileExtension(_ input: String) -> String? {
+        let key = input.trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
+        guard !key.isEmpty, !key.contains("/"), !key.contains(":"),
+              key.rangeOfCharacter(from: .whitespacesAndNewlines.union(.controlCharacters)) == nil else { return nil }
+        return key
+    }
+
+    public static func scheme(_ input: String) -> String? {
+        var key = input.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if key.hasSuffix("://") { key.removeLast(3) }
+        else if key.hasSuffix(":") { key.removeLast() }
+        guard key.range(of: "^[a-z][a-z0-9+.-]*$", options: .regularExpression) != nil else { return nil }
+        return key
+    }
+}

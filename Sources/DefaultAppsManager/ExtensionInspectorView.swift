@@ -380,6 +380,7 @@ struct ExtensionInspectorView: View {
                                     }
                                     .buttonStyle(.bordered)
                                     .controlSize(.mini)
+                                    .disabled(store.isMutating)
                                 }
                             }
                             .padding(.vertical, 2)
@@ -401,7 +402,7 @@ struct ExtensionInspectorView: View {
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
-                .disabled(binding.utType == nil)
+                .disabled(binding.utType == nil || store.isMutating)
             }
         }
     }

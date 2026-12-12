@@ -258,6 +258,7 @@ struct ContentView: View {
                     Button("刷新") {
                         store.reloadAllAsync(showDoneToast: true)
                     }
+                    .disabled(store.isMutating)
 
                     Divider()
 
@@ -334,6 +335,10 @@ struct ContentView: View {
             pickFileToInspect()
         }
         .onReceive(NotificationCenter.default.publisher(for: .refreshDefaultApps)) { _ in
+            guard !store.isMutating else {
+                store.showToast(.warning, "正在更改关联，请完成后再刷新")
+                return
+            }
             store.reloadAllAsync(showDoneToast: true)
         }
         .onReceive(NotificationCenter.default.publisher(for: .toggleInspector)) { _ in
@@ -645,9 +650,7 @@ struct ContentView: View {
 
                 // Main List or Empty State
                 if filteredBindings.isEmpty {
-                    let trimmed = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-                        .lowercased()
-                        .trimmingCharacters(in: CharacterSet(charactersIn: "."))
+                    let cleanedCandidate = AssociationKey.fileExtension(searchText)
                     ContentUnavailableView {
                         Label("没有匹配的文件后缀", systemImage: "magnifyingglass")
                     } description: {
@@ -660,9 +663,9 @@ struct ContentView: View {
                                 }
                                 .buttonStyle(.bordered)
                             }
-                            if !trimmed.isEmpty && !trimmed.contains(" ") {
-                                Button("查询并添加 .\(trimmed)") {
-                                    if let added = store.addCustomExtension(trimmed) {
+                            if let cleanedCandidate {
+                                Button("查询并添加 .\(cleanedCandidate)") {
+                                    if let added = store.addCustomExtension(cleanedCandidate) {
                                         jumpToExtension(added, openInspector: true)
                                     }
                                 }
@@ -792,6 +795,7 @@ struct ContentView: View {
                     .menuStyle(.borderedButton)
                     .controlSize(.small)
                     .fixedSize()
+                    .disabled(store.isMutating)
                 }
 
                 if info.hasPerFileOverride {
@@ -991,6 +995,7 @@ struct ContentView: View {
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.mini)
+                .disabled(store.isMutating)
             }
         }
         .padding(.horizontal, 15)
@@ -1034,9 +1039,9 @@ struct ContentView: View {
         let shouldAutoAdd = preferences.autoAddUnknownInspectedExtension
         if let app = store.inspectDroppedFile(url: url, autoAddExtension: shouldAutoAdd) {
             jumpToApp(app.bundleID)
-        } else if let ext = store.droppedInspection?.ext, !ext.isEmpty {
-            if store.isExtensionManaged(ext) {
-                selectedExtensions = [ext]
+        } else if let dropped = store.droppedInspection {
+            if !dropped.ext.isEmpty && store.isExtensionManaged(dropped.ext) {
+                selectedExtensions = [dropped.ext]
             } else {
                 selectedExtensions.removeAll()
             }

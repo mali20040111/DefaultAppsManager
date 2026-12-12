@@ -612,7 +612,7 @@ struct ImportBackupSheet: View {
                     }
                     .buttonStyle(.borderless)
                     .font(.caption)
-                    .disabled(isApplying || (plan.selectedActionableCount == 0 && plan.conflictGroups.isEmpty))
+                    .disabled(isApplying || (plan.selectedActionableCount == 0 && plan.conflictGroups.allSatisfy { $0.resolution == .skip }))
                 }
 
                 Spacer()
@@ -665,6 +665,8 @@ struct ImportBackupSheet: View {
     @ViewBuilder
     private func conflictGroupRow(_ binding: Binding<BackupUTIConflictGroup>) -> some View {
         let group = binding.wrappedValue
+        let installedOptions = group.options.filter { $0.app != nil }
+        let uninstalledOptions = group.options.filter { $0.app == nil }
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Text((plan.affectedExtensionsByUTI[group.utiIdentifier] ?? group.allExtensions).map { ".\($0)" }.joined(separator: " / "))
@@ -673,7 +675,7 @@ struct ImportBackupSheet: View {
                     .font(.caption.monospaced())
                     .foregroundStyle(.secondary)
                 Spacer()
-                if group.resolution == .unresolved {
+                if group.resolution != .skip && group.chosenApp == nil {
                     Text("未解决（将跳过）")
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(.orange)
@@ -683,15 +685,11 @@ struct ImportBackupSheet: View {
             HStack(spacing: 8) {
                 Picker("目标处理方式", selection: binding.resolution) {
                     Text("请选择…").tag(BackupConflictResolution.unresolved)
-                    ForEach(group.options) { opt in
+                    ForEach(installedOptions) { opt in
                         let extsText = opt.extensions.map { ".\($0)" }.joined(separator: "、")
                         if let app = opt.app {
                             Text("统一设为 \(app.name)（来自 \(extsText)）")
                                 .tag(BackupConflictResolution.chooseBundleID(opt.bundleID))
-                        } else {
-                            Text("\(opt.bundleID)（未安装 · 来自 \(extsText)）")
-                                .tag(BackupConflictResolution.chooseBundleID(opt.bundleID))
-                                .disabled(true)
                         }
                     }
                     Text("跳过此组").tag(BackupConflictResolution.skip)
@@ -699,6 +697,16 @@ struct ImportBackupSheet: View {
                 .labelsHidden()
                 .pickerStyle(.menu)
                 .disabled(isApplying)
+            }
+
+            if !uninstalledOptions.isEmpty {
+                let details = uninstalledOptions.map { opt in
+                    let extsText = opt.extensions.map { ".\($0)" }.joined(separator: "、")
+                    return "\(opt.bundleID)（来自 \(extsText)）"
+                }.joined(separator: "；")
+                Text("未安装（不可选）：\(details)")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
             }
         }
         .padding(.vertical, 4)

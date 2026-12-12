@@ -184,7 +184,7 @@ struct ByAppManagementView: View {
                         }
                         .buttonStyle(.borderedProminent)
                         .controlSize(.small)
-                        .disabled(store.batchProgress != nil)
+                        .disabled(store.isMutating)
                     }
 
                     Button {
@@ -278,6 +278,7 @@ struct ByAppManagementView: View {
                                     }
                                     .buttonStyle(.borderedProminent)
                                     .controlSize(.small)
+                                    .disabled(store.isMutating)
                                 }
                             }
                             .padding(.vertical, 4)

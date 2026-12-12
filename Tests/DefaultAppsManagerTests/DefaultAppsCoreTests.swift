@@ -24,6 +24,7 @@ final class MockLaunchServicesBackend: LaunchServicesBackend, @unchecked Sendabl
     var schemeWriteBehavior: [String: WriteBehavior] = [:]
     var utiWriteCount: [String: Int] = [:]
     var schemeWriteCount: [String: Int] = [:]
+    var coupleHTTPWithHTTPS = false
 
     func registerApp(_ app: AppInfo) {
         installedAppsList.append(app)
@@ -87,6 +88,9 @@ final class MockLaunchServicesBackend: LaunchServicesBackend, @unchecked Sendabl
         switch schemeWriteBehavior[key] ?? .succeed {
         case .succeed:
             defaultAppByScheme[key] = app
+            if coupleHTTPWithHTTPS && key == "https" {
+                defaultAppByScheme["http"] = app
+            }
         case .cancel:
             throw BackendMutationError.userCancelled
         case .fail(let message):
@@ -708,5 +712,100 @@ extension DefaultAppsCoreTests {
         XCTAssertEqual(report.failedGroupCount, 1)
         XCTAssertEqual(report.changedGroupCount, 1)
         XCTAssertEqual(backend.utiWriteCount, [UTType.png.identifier: 1])
+    }
+
+    func testAliasDriftRefreshesNewlyJoinedExtensionSoRetrySucceeds() async {
+        let (backend, store) = fixture()
+        // Initially jpg -> public.jpeg and png -> public.png.
+        // Simulate jpg newly joining public.png without a full reload.
+        backend.utTypeByExtension["jpg"] = .png
+        let stalePng = store.bindings.first { $0.id == "png" }!
+
+        let first = await store.setDefaultApp(appPixelmator, for: stalePng)
+        if case .failed = first.status {
+            // expected drift failure
+        } else {
+            XCTFail("Expected drift failure, got \(first.status)")
+        }
+        XCTAssertTrue(backend.utiWriteCount.isEmpty)
+
+        // Refresh must have updated jpg too so bindings are no longer stale.
+        let updatedJpg = store.bindings.first { $0.id == "jpg" }!
+        let updatedPng = store.bindings.first { $0.id == "png" }!
+        XCTAssertEqual(updatedJpg.utiIdentifier, UTType.png.identifier)
+        XCTAssertTrue(store.sharedExtensions(for: updatedPng).contains("jpg"))
+
+        // Immediate retry without manual reloadSync must now succeed cleanly.
+        let retry = await store.setDefaultApp(appPixelmator, for: updatedPng)
+        XCTAssertEqual(retry.status, .changed)
+        XCTAssertEqual(backend.utiWriteCount[UTType.png.identifier], 1)
+        XCTAssertEqual(store.bindings.first { $0.id == "jpg" }?.currentApp, appPixelmator)
+        XCTAssertEqual(store.bindings.first { $0.id == "png" }?.currentApp, appPixelmator)
+    }
+
+    func testWebSchemeSingleChangeAndUndoRefreshPairedHTTPAndHTTPS() async {
+        let (backend, store) = fixture()
+        backend.coupleHTTPWithHTTPS = true
+        let httpsBinding = store.urlSchemeBindings.first { $0.id == "https" }!
+
+        let change = await store.setDefaultApp(appChrome, for: httpsBinding)
+        XCTAssertEqual(change.status, .changed)
+        XCTAssertEqual(store.urlSchemeBindings.first { $0.id == "https" }?.currentApp, appChrome)
+        XCTAssertEqual(store.urlSchemeBindings.first { $0.id == "http" }?.currentApp, appChrome)
+
+        let undo = await store.undoChange(store.changeHistory[0])
+        XCTAssertEqual(undo?.status, .changed)
+        XCTAssertEqual(store.urlSchemeBindings.first { $0.id == "https" }?.currentApp, appSafari)
+        XCTAssertEqual(store.urlSchemeBindings.first { $0.id == "http" }?.currentApp, appSafari)
+    }
+
+    func testExtensionlessDroppedFileUndoUsesUTIIdentifierLabel() async {
+        let (backend, store) = fixture()
+        backend.utTypeByExtension[""] = .plainText
+        backend.defaultAppByUTI[UTType.plainText.identifier] = appPreview
+
+        store.inspectDroppedFile(url: URL(fileURLWithPath: "/tmp/Makefile"))
+        let inspection = try! XCTUnwrap(store.droppedInspection)
+        XCTAssertEqual(inspection.ext, "")
+
+        let changed = await store.setDefaultApp(appPixelmator, forDropped: inspection)
+        XCTAssertEqual(changed.status, .changed)
+        XCTAssertEqual(store.changeHistory.first?.displayLabel, UTType.plainText.identifier)
+
+        let undone = await store.undoChange(store.changeHistory[0])
+        XCTAssertEqual(undone?.status, .changed)
+        XCTAssertEqual(undone?.displayLabel, UTType.plainText.identifier)
+        XCTAssertTrue(store.changeHistory.isEmpty)
+        XCTAssertEqual(backend.defaultApp(for: .plainText), appPreview)
+    }
+
+    func testUndoWhileBusyShowsWarningAndRetainsHistory() async {
+        let (_, store) = fixture()
+        let png = store.bindings.first { $0.id == "png" }!
+        let changed = await store.setDefaultApp(appPixelmator, for: png)
+        XCTAssertEqual(changed.status, .changed)
+        let item = store.changeHistory[0]
+
+        store.busyKey = "ext:other"
+        let blocked = await store.undoChange(item)
+        XCTAssertNil(blocked)
+        XCTAssertEqual(store.changeHistory.count, 1)
+        XCTAssertEqual(store.toast?.style, .warning)
+
+        store.busyKey = nil
+        let undone = await store.undoChange(item)
+        XCTAssertEqual(undone?.status, .changed)
+        XCTAssertTrue(store.changeHistory.isEmpty)
+    }
+
+    func testNormalizationAndWhitespaceBackupBundleID() {
+        let (_, store) = fixture()
+        XCTAssertTrue(store.isExtensionManaged(" .PNG "))
+        XCTAssertFalse(store.isExtensionManaged("bad/ext"))
+
+        let plan = preview(store, ["png": "   "])
+        XCTAssertEqual(plan.invalidEntryCount, 1)
+        XCTAssertEqual(plan.appNotInstalledCount, 0)
+        XCTAssertTrue(plan.hasOnlyUnavailableItems)
     }
 }

@@ -30,6 +30,7 @@ public final class LaunchServicesStore: ObservableObject {
     private var fileIconCache: [String: NSImage] = [:]
     private var menuIconCache: [String: NSImage] = [:]
     private var toastDismissTask: Task<Void, Never>?
+    private var reloadTask: Task<Void, Never>?
     private var reloadGeneration = 0
     // A scan can finish after a newer edit without another reload having started.
     private var editRevision = 0
@@ -75,12 +76,14 @@ public final class LaunchServicesStore: ObservableObject {
 
     /// Synchronous reload helper primarily for deterministic unit tests.
     public func reloadSync() {
+        reloadTask?.cancel()
+        reloadTask = nil
         reloadGeneration += 1
         isLoading = false
         let extSpecs = currentExtensionSpecs()
         let schemeSpecs = currentURLSchemeSpecs()
         let apps = backend.scanInstalledApps()
-        let scanner = BindingScanner(backend: backend)
+        let scanner = BindingScanner(backend: backend, initialApps: apps)
         let newBindings = extSpecs.map(scanner.binding)
         let newSchemes = schemeSpecs.map(scanner.schemeBinding)
         installedApps = apps
@@ -93,6 +96,7 @@ public final class LaunchServicesStore: ObservableObject {
     // MARK: - Reload (Async, non-blocking)
 
     public func reloadAllAsync(showDoneToast: Bool = false) {
+        reloadTask?.cancel()
         reloadGeneration += 1
         let gen = reloadGeneration
         let revision = editRevision
@@ -101,13 +105,27 @@ public final class LaunchServicesStore: ObservableObject {
         let backendRef = self.backend
         isLoading = true
 
-        Task.detached(priority: .userInitiated) {
+        reloadTask = Task.detached(priority: .userInitiated) {
             let apps = backendRef.scanInstalledApps()
-            let scanner = BindingScanner(backend: backendRef)
-            let newBindings = extSpecs.map(scanner.binding)
-            let newSchemes = schemeSpecs.map(scanner.schemeBinding)
-            let summaries = Self.computeAppSummaries(installedApps: apps, bindings: newBindings)
-            let sharedMap = Self.computeSharedUTIs(bindings: newBindings)
+            guard !Task.isCancelled else { return }
+            let scanner = BindingScanner(backend: backendRef, initialApps: apps)
+            var newBindings: [ExtensionBinding] = []
+            newBindings.reserveCapacity(extSpecs.count)
+            for spec in extSpecs {
+                guard !Task.isCancelled else { return }
+                newBindings.append(scanner.binding(spec))
+            }
+            var newSchemes: [URLSchemeBinding] = []
+            newSchemes.reserveCapacity(schemeSpecs.count)
+            for spec in schemeSpecs {
+                guard !Task.isCancelled else { return }
+                newSchemes.append(scanner.schemeBinding(spec))
+            }
+            guard !Task.isCancelled else { return }
+            let finalBindings = newBindings
+            let finalSchemes = newSchemes
+            let summaries = Self.computeAppSummaries(installedApps: apps, bindings: finalBindings)
+            let sharedMap = Self.computeSharedUTIs(bindings: finalBindings)
 
             await MainActor.run { [weak self] in
                 guard let self, self.reloadGeneration == gen else { return }
@@ -116,18 +134,19 @@ public final class LaunchServicesStore: ObservableObject {
                     return
                 }
                 self.installedApps = apps
-                self.bindings = newBindings
-                self.urlSchemeBindings = newSchemes
+                self.bindings = finalBindings
+                self.urlSchemeBindings = finalSchemes
                 self.cachedAppSummaries = summaries
                 self.sharedExtensionsByUTI = sharedMap
                 self.applyDemoMixedStateOverlayIfNeeded()
                 self.isLoading = false
+                self.reloadTask = nil
 
                 if let currentDrop = self.droppedInspection {
                     self.inspectDroppedFile(url: currentDrop.fileURL, autoAddExtension: false)
                 }
                 if showDoneToast {
-                    self.showToast(.info, "已从系统刷新 \(newBindings.count) 项文件类型与 \(newSchemes.count) 项链接协议")
+                    self.showToast(.info, "已从系统刷新 \(finalBindings.count) 项文件类型与 \(finalSchemes.count) 项链接协议")
                 }
             }
         }
@@ -220,12 +239,12 @@ public final class LaunchServicesStore: ObservableObject {
     }
 
     /// Publish a single update per operation, even when many UTIs changed.
-    func refresh(utis: Set<String> = [], schemes: Set<String> = [],
+    func refresh(utis: Set<String> = [], extensions: Set<String> = [], schemes: Set<String> = [],
                  trackExtensions: [String] = [], trackSchemes: [String] = []) {
-        guard !utis.isEmpty || !schemes.isEmpty else { return }
+        guard !utis.isEmpty || !extensions.isEmpty || !schemes.isEmpty else { return }
         editRevision += 1
-        let scanner = BindingScanner(backend: backend)
-        if !utis.isEmpty {
+        let scanner = BindingScanner(backend: backend, initialApps: installedApps)
+        if !utis.isEmpty || !extensions.isEmpty {
             var known = Set(currentExtensionSpecs().map(\.ext))
             let added = trackExtensions.filter { known.insert($0).inserted }
             if !added.isEmpty {
@@ -234,11 +253,16 @@ public final class LaunchServicesStore: ObservableObject {
             }
             let old = Dictionary(bindings.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             bindings = currentExtensionSpecs().map { spec in
-                if let prior = old[spec.ext], !utis.contains(prior.utiIdentifier) { return prior }
+                if let prior = old[spec.ext],
+                   !utis.contains(prior.utiIdentifier),
+                   !extensions.contains(spec.ext) {
+                    return prior
+                }
                 return scanner.binding(spec)
             }
             rebuildDerivedCaches()
-            if let drop = droppedInspection, utis.contains(drop.utiIdentifier) {
+            if let drop = droppedInspection,
+               utis.contains(drop.utiIdentifier) || (!drop.ext.isEmpty && extensions.contains(drop.ext)) {
                 inspectDroppedFile(url: drop.fileURL)
             }
         }
@@ -360,7 +384,7 @@ public final class LaunchServicesStore: ObservableObject {
     // MARK: - Queries
 
     public func isExtensionManaged(_ ext: String) -> Bool {
-        let cleaned = ext.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
+        guard let cleaned = AssociationKey.fileExtension(ext) else { return false }
         return bindings.contains(where: { $0.spec.ext == cleaned })
     }
 

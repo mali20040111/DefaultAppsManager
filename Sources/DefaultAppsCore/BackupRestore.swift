@@ -100,7 +100,7 @@ extension LaunchServicesStore {
             let groups = Dictionary(grouping: source.keys) { normalize($0) ?? $0 }
             var valid: [(String, String)] = []
             for key in groups.keys.sorted() {
-                let ids = Set((groups[key] ?? []).compactMap { source[$0] })
+                let ids = Set((groups[key] ?? []).compactMap { source[$0]?.trimmingCharacters(in: .whitespacesAndNewlines) })
                 if let id = ids.first, ids.count == 1, !id.isEmpty, normalize(key) == key {
                     valid.append((key, id))
                 } else {
@@ -223,7 +223,7 @@ extension LaunchServicesStore {
         }
         var changed = 0, matched = 0, cancelled = 0, notApplied = 0, failed = 0
         let aliases = currentAliases()
-        var utis = Set<String>(), schemes = Set<String>()
+        var utis = Set<String>(), refreshExts = Set<String>(), schemes = Set<String>()
         var trackExtensions: [String] = [], trackSchemes: [String] = []
         defer { if !operations.isEmpty { batchProgress = nil } }
 
@@ -239,6 +239,9 @@ extension LaunchServicesStore {
             if let uti = item.utiIdentifier {
                 utis.insert(uti)
                 let affected = plan.affectedExtensionsByUTI[uti] ?? keys
+                refreshExts.formUnion(affected.filter { !$0.isEmpty })
+                refreshExts.formUnion(keys.filter { !$0.isEmpty })
+                refreshExts.formUnion(aliases[uti] ?? [])
                 guard let type = backend.resolveUTType(forExtension: item.key), type.identifier == uti,
                       Set(keys).isSubset(of: affected) else {
                     failed += 1
@@ -253,7 +256,7 @@ extension LaunchServicesStore {
                 if result.status.isConfirmedEffective { trackExtensions += keys }
                 recordChange(result, primaryExtension: item.key)
             } else {
-                schemes.insert(item.key)
+                schemes.formUnion(relatedSchemes(for: item.key))
                 result = await executeURLSchemeMutation(
                     targetApp: operation.target, scheme: item.key, sampleURL: sampleURL(for: item.key),
                     expectedCurrent: .matching(item.currentApp?.bundleID)
@@ -283,7 +286,7 @@ extension LaunchServicesStore {
             for i in indices { plan.items[i].outcome = outcome }
         }
 
-        refresh(utis: utis, schemes: schemes, trackExtensions: trackExtensions, trackSchemes: trackSchemes)
+        refresh(utis: utis, extensions: refreshExts, schemes: schemes, trackExtensions: trackExtensions, trackSchemes: trackSchemes)
         let skipped = plan.items.filter {
             if case .skipped = $0.outcome { return true }
             return false

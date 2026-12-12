@@ -597,7 +597,7 @@ struct OverviewView: View {
             .menuStyle(.borderedButton)
             .controlSize(.small)
             .fixedSize()
-            .disabled(candidates.isEmpty)
+            .disabled(candidates.isEmpty || store.isMutating)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 11)
@@ -686,7 +686,7 @@ struct OverviewView: View {
             .menuStyle(.borderedButton)
             .controlSize(.small)
             .fixedSize()
-            .disabled(items.isEmpty)
+            .disabled(items.isEmpty || store.isMutating)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 11)

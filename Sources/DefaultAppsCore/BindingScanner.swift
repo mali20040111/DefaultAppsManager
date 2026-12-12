@@ -7,8 +7,11 @@ final class BindingScanner {
     private var apps: [String: AppInfo] = [:]
     private var types: [String: ExtensionBinding] = [:]
 
-    init(backend: any LaunchServicesBackend) {
+    init(backend: any LaunchServicesBackend, initialApps: [AppInfo] = []) {
         self.backend = backend
+        for app in initialApps {
+            self.apps[app.url.standardizedFileURL.path] = app
+        }
     }
 
     private func appInfo(_ url: URL) -> AppInfo {

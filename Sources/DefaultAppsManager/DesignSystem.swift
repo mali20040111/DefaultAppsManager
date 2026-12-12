@@ -144,7 +144,7 @@ struct ExtensionAppPickerMenu: View {
         }
         .menuStyle(.borderedButton)
         .frame(width: width, alignment: .trailing)
-        .disabled(binding.utType == nil)
+        .disabled(binding.utType == nil || store.isMutating)
     }
 }
 
@@ -212,6 +212,7 @@ struct URLSchemeAppPickerMenu: View {
         }
         .menuStyle(.borderedButton)
         .frame(width: width, alignment: .trailing)
+        .disabled(store.isMutating)
     }
 }
 

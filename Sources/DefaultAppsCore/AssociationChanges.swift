@@ -86,6 +86,10 @@ extension LaunchServicesStore {
         )
     }
 
+    func relatedSchemes(for scheme: String) -> Set<String> {
+        scheme == "https" || scheme == "http" ? ["https", "http"] : [scheme]
+    }
+
     private func busyResult(_ app: AppInfo, key: String, extensions: [String] = []) -> AssociationMutationResult {
         let reason = "正在更改其他关联，请稍后重试"
         showToast(.warning, reason)
@@ -134,20 +138,23 @@ extension LaunchServicesStore {
         guard !isMutating else {
             return busyResult(app, key: utType.identifier, extensions: [binding.spec.ext])
         }
-        busyKey = "ext:\(binding.spec.ext)"
+        busyKey = binding.spec.ext.isEmpty ? "uti:\(utType.identifier)" : "ext:\(binding.spec.ext)"
         defer { busyKey = nil }
 
         let allAffected = allExtensionsSharing(utiIdentifier: utType.identifier)
         let label = binding.spec.ext.isEmpty ? utType.identifier : ".\(binding.spec.ext)"
         let affected = [binding.spec.ext] + allAffected.filter { $0 != binding.spec.ext }
+        let aliases = currentAliases()
         let result = await executeUTIMutation(
             targetApp: app,
             utType: utType,
             displayLabel: label,
-            affectedExtensions: affected
+            affectedExtensions: affected,
+            aliases: aliases
         )
 
-        refresh(utis: [utType.identifier])
+        let refreshExts = Set(affected.filter { !$0.isEmpty }).union(aliases[utType.identifier] ?? [])
+        refresh(utis: [utType.identifier], extensions: refreshExts)
 
         switch result.status {
         case .changed:
@@ -219,7 +226,7 @@ extension LaunchServicesStore {
             sampleURL: schemeBinding.spec.sampleURL
         )
 
-        refresh(schemes: [schemeBinding.spec.scheme])
+        refresh(schemes: relatedSchemes(for: schemeBinding.spec.scheme))
 
         switch result.status {
         case .changed:
@@ -370,11 +377,14 @@ extension LaunchServicesStore {
 
         var results: [AssociationMutationResult] = []
         var seenUTIs: Set<String> = []
+        var refreshExts: Set<String> = []
         let aliases = currentAliases()
 
         for (index, group) in selected.enumerated() {
             guard let utType = group.utType else { continue }
             guard seenUTIs.insert(utType.identifier).inserted else { continue }
+            refreshExts.formUnion(group.allAffectedExtensions.filter { !$0.isEmpty })
+            refreshExts.formUnion(aliases[utType.identifier] ?? [])
 
             let primaryExt = group.requestedExtensions.first ?? utType.identifier
             batchProgress = BatchProgress(
@@ -395,7 +405,7 @@ extension LaunchServicesStore {
 
             recordChange(result, primaryExtension: primaryExt)
         }
-        refresh(utis: seenUTIs)
+        refresh(utis: seenUTIs, extensions: refreshExts)
 
         batchProgress = BatchProgress(
             title: plan.title,
@@ -438,7 +448,11 @@ extension LaunchServicesStore {
 
     @discardableResult
     public func undoChange(_ item: ChangeHistoryItem) async -> AssociationMutationResult? {
-        guard !isMutating, changeHistory.contains(where: { $0.id == item.id }) else { return nil }
+        guard changeHistory.contains(where: { $0.id == item.id }) else { return nil }
+        guard !isMutating else {
+            showToast(.warning, "正在更改其他关联，请稍后重试")
+            return nil
+        }
         guard let previous = item.previousApp else {
             showToast(.warning, "无法撤销 \(item.displayLabel)：缺少原默认应用记录")
             return nil
@@ -450,21 +464,24 @@ extension LaunchServicesStore {
             // Extensionless files are identified by their content type alone.
             let currentType = ext.isEmpty ? UTType(uti) : backend.resolveUTType(forExtension: ext)
             guard let utType = currentType, utType.identifier == uti else {
-                showToast(.warning, ".\(ext) 的类型已变化或不可用，撤销记录已保留")
-                refresh(utis: [uti])
+                showToast(.warning, "\(item.displayLabel) 的类型已变化或不可用，撤销记录已保留")
+                refresh(utis: [uti], extensions: ext.isEmpty ? [] : [ext])
                 return nil
             }
-            busyKey = "ext:\(ext)"
+            busyKey = ext.isEmpty ? "uti:\(uti)" : "ext:\(ext)"
             defer { busyKey = nil }
             let affected = allExtensionsSharing(utiIdentifier: utType.identifier)
+            let aliases = currentAliases()
             result = await executeUTIMutation(
                 targetApp: previous,
                 utType: utType,
-                displayLabel: ".\(ext)",
+                displayLabel: item.displayLabel,
                 affectedExtensions: [ext] + affected.filter { $0 != ext },
-                expectedCurrent: .matching(item.newApp.bundleID)
+                expectedCurrent: .matching(item.newApp.bundleID),
+                aliases: aliases
             )
-            refresh(utis: [uti])
+            let refreshExts = Set(([ext] + affected).filter { !$0.isEmpty }).union(aliases[uti] ?? [])
+            refresh(utis: [uti], extensions: refreshExts)
 
         case .urlScheme(let scheme):
             busyKey = "url:\(scheme)"
@@ -475,7 +492,7 @@ extension LaunchServicesStore {
                 sampleURL: sampleURL(for: scheme),
                 expectedCurrent: .matching(item.newApp.bundleID)
             )
-            refresh(schemes: [scheme])
+            refresh(schemes: relatedSchemes(for: scheme))
         }
 
         if result.status.isConfirmedEffective {
